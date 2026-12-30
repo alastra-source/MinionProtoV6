@@ -1,0 +1,1 @@
+# MinionProtoV6 package
