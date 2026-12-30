@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """
 publish_all.py — полная авто-публикация MinionProtoV6 на GitHub.
-Кладётся в C:\\Users\\Alastr\\Desktop\\MinionProtoV6\\minion и запускается оттуда.
+Файл самодостаточен: содержит README, Wiki, LICENSE, requirements и .gitignore.
 """
 
 import base64
@@ -12,9 +12,11 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import webbrowser
 from pathlib import Path
 from urllib.parse import quote
 
+# UTF-8 в консоли Windows
 if hasattr(sys.stdout, "reconfigure"):
     try:
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -30,7 +32,7 @@ except ImportError:
     import requests
 
 # ----------------------------------------------------------------------
-# НАСТРОЙКИ (менять не нужно)
+# НАСТРОЙКИ
 # ----------------------------------------------------------------------
 OWNER = "alastra-source"
 REPO = "MinionProtoV6"
@@ -39,19 +41,14 @@ DESC = (
     "Установка, обновление, зависимости Libs, бэкапы, диагностика."
 )
 TOPICS = [
-    "eso",
-    "elder-scrolls-online",
-    "addon-manager",
-    "minion",
-    "python",
-    "pyside6",
-    "esoui",
+    "eso", "elder-scrolls-online", "addon-manager", "minion",
+    "python", "pyside6", "esoui",
 ]
 API = "https://api.github.com"
 SRC = Path(__file__).resolve().parent
 
 # ----------------------------------------------------------------------
-# README / Wiki / служебные файлы (без тройных кавычек внутри!)
+# README / Wiki / служебные файлы
 # ----------------------------------------------------------------------
 README = """# MinionProto v6 — Менеджер аддонов на основе Minion
 
@@ -209,40 +206,33 @@ def ensure_repo(token):
     if r.status_code == 200:
         print(f"[+] Репозиторий {OWNER}/{REPO} уже существует — обновляем.")
         requests.patch(
-            url,
-            headers=hdrs(token),
+            url, headers=hdrs(token),
             json={"description": DESC, "has_wiki": True, "has_issues": True},
             timeout=30,
         )
     elif r.status_code == 404:
         print(f"[+] Создаём репозиторий {OWNER}/{REPO}...")
         r2 = requests.post(
-            f"{API}/user/repos",
-            headers=hdrs(token),
+            f"{API}/user/repos", headers=hdrs(token),
             json={
-                "name": REPO,
-                "description": DESC,
-                "private": False,
-                "has_wiki": True,
-                "has_issues": True,
-                "auto_init": False,
+                "name": REPO, "description": DESC, "private": False,
+                "has_wiki": True, "has_issues": True, "auto_init": False,
             },
             timeout=30,
         )
         if r2.status_code not in (201, 422):
             raise RuntimeError(f"Не удалось создать репозиторий ({r2.status_code}): {r2.text}")
     else:
-        raise RuntimeError(f"Ошибка проверки репозитория ({r2.status_code}): {r2.text}")
+        raise RuntimeError(f"Ошибка проверки репозитория ({r.status_code}): {r.text}")
 
     requests.put(
         f"{API}/repos/{OWNER}/{REPO}/topics",
         headers={**hdrs(token), "Accept": "application/vnd.github.mercy-preview+json"},
-        json={"names": TOPICS},
-        timeout=30,
+        json={"names": TOPICS}, timeout=30,
     )
 
 
-def upload_file(token, rel_path, content_bytes, message="Update project files", first=False):
+def upload_file(token, rel_path, content_bytes, message="Update project files"):
     url = f"{API}/repos/{OWNER}/{REPO}/contents/{quote(rel_path)}"
     r = requests.get(url, headers=hdrs(token), timeout=30)
     sha = r.json().get("sha") if r.status_code == 200 else None
@@ -274,13 +264,15 @@ def collect_files():
 
 
 def push_repo_files(token):
-    print("[+] Загружаем все файлы из папки minion на GitHub...")
+    print("[+] Загружаем файлы из папки minion на GitHub...")
     files = collect_files()
 
-    # Первым загружаем README, чтобы инициализировать ветку в пустом репозитории
-    upload_file(token, "README.md", README.encode("utf-8"), "Add README.md", first=True)
+    # Сначала README — инициализирует репозиторий
+    upload_file(token, "README.md", README.encode("utf-8"), "Add README.md")
 
     for rel, path in files:
+        if rel == "README.md":
+            continue
         try:
             data = path.read_bytes()
         except OSError as e:
@@ -295,44 +287,73 @@ def push_repo_files(token):
     ):
         upload_file(token, name, text.encode("utf-8"), f"Add {name}")
 
-    print(f"[+] Загружено файлов: {len(files) + 4}")
+    print(f"[+] Загружено файлов: {len(files) + 3}")
+
+
+# ----------------------------------------------------------------------
+# Wiki
+# ----------------------------------------------------------------------
+def wiki_repo_exists(token):
+    url = f"https://x-access-token:{token}@github.com/{OWNER}/{REPO}.wiki.git"
+    r = subprocess.run(["git", "ls-remote", url], capture_output=True, text=True)
+    return r.returncode == 0
 
 
 def push_wiki(token):
     if not shutil.which("git"):
-        print("[!] git не найден — Wiki не загружена (основной репозиторий уже готов).")
+        print("[!] git не найден — Wiki не загружена (основной репозиторий готов).")
         return
+
+    if not wiki_repo_exists(token):
+        wiki_page = f"https://github.com/{OWNER}/{REPO}/wiki"
+        print("\n[!] Wiki-репозиторий на GitHub ещё не создан.")
+        print("    GitHub создаёт его только после сохранения первой страницы через веб.")
+        print("    1. Сейчас откроется страница Wiki в браузере.")
+        print("    2. Нажмите «Create the first page» и сохраните (текст любой).")
+        print("    3. Запустите скрипт снова — все страницы загрузятся автоматически.\n")
+        try:
+            webbrowser.open(wiki_page)
+        except Exception:
+            pass
+        return
+
     tmp = Path(tempfile.mkdtemp(prefix="minion_wiki_"))
     wiki_url = f"https://x-access-token:{token}@github.com/{OWNER}/{REPO}.wiki.git"
     try:
-        print("[+] Загружаем Wiki...")
+        print("[+] Wiki-репозиторий найден. Загружаем страницы...")
         r = subprocess.run(["git", "clone", wiki_url, str(tmp)], capture_output=True, text=True)
         if r.returncode != 0:
-            tmp.mkdir(parents=True, exist_ok=True)
-            subprocess.run(["git", "init"], cwd=str(tmp), check=True, capture_output=True)
-            subprocess.run(["git", "checkout", "-b", "master"], cwd=str(tmp), check=False, capture_output=True)
-            subprocess.run(["git", "remote", "add", "origin", wiki_url], cwd=str(tmp), check=True, capture_output=True)
+            print("    Не удалось клонировать Wiki:", r.stderr.strip())
+            return
 
         subprocess.run(["git", "config", "user.name", OWNER], cwd=str(tmp), check=True)
-        subprocess.run(["git", "config", "user.email", f"{OWNER}@users.noreply.github.com"], cwd=str(tmp), check=True)
+        subprocess.run(["git", "config", "user.email", f"{OWNER}@users.noreply.github.com"],
+                       cwd=str(tmp), check=True)
 
         for name, content in WIKI.items():
             (tmp / name).write_text(content, encoding="utf-8")
 
         subprocess.run(["git", "add", "-A"], cwd=str(tmp), check=True)
-        st = subprocess.run(["git", "status", "--porcelain"], cwd=str(tmp), capture_output=True, text=True).stdout.strip()
+        st = subprocess.run(["git", "status", "--porcelain"],
+                            cwd=str(tmp), capture_output=True, text=True).stdout.strip()
         if st:
             subprocess.run(["git", "commit", "-m", "Update Wiki"], cwd=str(tmp), check=True)
 
-        branch = subprocess.run(["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd=str(tmp), capture_output=True, text=True).stdout.strip() or "master"
-        r2 = subprocess.run(["git", "push", "-u", "origin", branch], cwd=str(tmp), capture_output=True, text=True)
+        branch = subprocess.run(["git", "rev-parse", "--abbrev-ref", "HEAD"],
+                                cwd=str(tmp), capture_output=True, text=True).stdout.strip() or "master"
+        r2 = subprocess.run(["git", "push", "-u", "origin", branch],
+                            cwd=str(tmp), capture_output=True, text=True)
         if r2.returncode != 0:
-            subprocess.run(["git", "push", "-u", "origin", branch, "--force"], cwd=str(tmp), check=True)
-        print("[+] Wiki загружена.")
+            subprocess.run(["git", "push", "-u", "origin", branch, "--force"],
+                           cwd=str(tmp), check=True)
+        print("[+] Wiki успешно опубликована.")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+# ----------------------------------------------------------------------
+# main
+# ----------------------------------------------------------------------
 def main():
     print("=" * 68)
     print(" Публикация MinionProtoV6 на GitHub")
